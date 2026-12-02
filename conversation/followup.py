@@ -33,6 +33,29 @@ def is_elliptical(question: str) -> bool:
     return len(q.split()) <= 3 and not _PRICE_WORDS.search(q)
 
 
+def says_beds(question: str) -> bool:
+    """True when the user's own words state a size ("2 bedroom", "3 bed", "single room")."""
+    return bool(_BEDS_WORDS.search(question or ""))
+
+
+def _comparison_follow_up(question: str, entities: PropertyEntities) -> PropertyEntities:
+    """"What about 3 bed?" after comparing self contains: compare 3 bedrooms, not 3 bedroom self contains."""
+    beds, kind = says_beds(question), property_types.mentions_type(question)
+    if beds == kind:
+        return entities
+    from conversation.replies import describe
+
+    field = "property_type" if beds else "beds"
+    options = []
+    for o in entities.comparison_options or []:
+        o = o.model_copy(update={field: None})
+        if o.area:  # the label named the old size or type ("self contain in Ajah"), so rewrite it
+            what = describe(o.beds, o.property_type)
+            o = o.model_copy(update={"label": f"{what} in {o.area}" if what else o.area})
+        options.append(o)
+    return entities.model_copy(update={"comparison_options": options})
+
+
 def _carried(field: str, entities: PropertyEntities, previous: PropertyEntities | None) -> bool:
     value = getattr(entities, field)
     return previous is not None and value is not None and value == getattr(previous, field)
@@ -41,6 +64,8 @@ def _carried(field: str, entities: PropertyEntities, previous: PropertyEntities 
 def drop_stale_carryover(question: str, entities: PropertyEntities,
                          previous: PropertyEntities | None) -> PropertyEntities:
     """Remove a size or type the model carried over into a complete, new question."""
+    if previous is not None and entities.query_type == QueryType.COMPARISON:
+        return _comparison_follow_up(question, entities)
     if previous is None or entities.query_type not in (QueryType.LOOKUP, QueryType.AFFORDABILITY):
         return entities
     update: dict = {}
