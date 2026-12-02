@@ -30,7 +30,10 @@ affordability; "abeg wetin I suppose check before I pay agent" is advice. Write 
 You may be given the entities extracted from the user's PREVIOUS query in this conversation, as
 context. If provided, treat the new query as a possible follow-up: any field the new query does
 NOT mention should carry over unchanged from the previous entities. Only override a field when
-the new query explicitly states something different for it. If the new query changes the topic
+the new query explicitly states something different for it. Carry-over is for short follow-ups
+such as "what about Yaba?" or "and a 3 bedroom?". A complete question that names its own area,
+such as "how much is rent in Ogba?", stands alone: do not carry beds or property_type into it.
+If the new query changes the topic
 entirely (a clearly unrelated request), ignore the previous context and extract fresh from
 scratch. If no previous context is provided, extract fresh from scratch as normal.
 
