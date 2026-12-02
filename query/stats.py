@@ -56,9 +56,11 @@ def classify(count, low_data_max=3, limited_max=9):
     return "success", "normal"
 
 
-def bucket_for(bedrooms, property_type):
-    pt = (property_type or "").lower()
-    if "self" in pt:
+def bucket_for(bedrooms, property_type, title=None):
+    from query.property_types import is_self_contain
+
+    # Many self contains are posted as a 1 bedroom "Flat-Apartment" titled "Self Con".
+    if is_self_contain(property_type, title):
         return "self_contain"
     if bedrooms == 1:
         return "one_bedroom"
