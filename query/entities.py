@@ -134,6 +134,7 @@ Additional disambiguation rules:
 - Phrases like "single room", "room", or "self contain" (without an explicit bedroom count) map to
   property_type "self contain", NOT beds=1. Only set beds when the user states an explicit number
   of bedrooms.
+- "Room and parlour" (also spelt "room and parlor") is property_type "mini flat", not a self contain.
 """
 
 
