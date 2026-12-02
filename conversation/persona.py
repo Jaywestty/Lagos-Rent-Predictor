@@ -12,7 +12,8 @@ NAME = "Wale"
 _PIDGIN = re.compile(
     r"\b(wetin|dey|abeg|una|wey|sabi|wahala|comot|abi|nawa|oya|shey|sebi|sef|jare|jor|ehen|pikin|omo|"
     r"how far|how body|how much be|i wan|e wan|you wan|e be|na im|na so|no be|make i|make we|make una|"
-    r"i go like|how much e be|e get|e no|e don|una dey|wan rent|dem dey|na)\b",
+    r"i go like|how much e be|e get|e no|e don|una dey|wan rent|dem dey|e too|too cost|e cost|e cheap|cheap pass|"
+    r"pass am|which side|wey cheap|fit get|no reach|na)\b",
     re.IGNORECASE,
 )
 
