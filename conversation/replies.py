@@ -127,6 +127,8 @@ def reply(answer: dict, *, query_type: str, beds: int | None = None, property_ty
           language: str = "en", widened_from: str | None = None, corrected_from: str | None = None,
           carried: str | None = None) -> str | None:
     """Wale's line for a listing answer, or None when the card says it all (for example no data)."""
+    if answer.get("status") in ("clarification", "no_data", "out_of_scope", "error"):
+        return None  # Wale is asking a question or the card explains the gap: no figure to quote
     if query_type == "comparison":
         line = _comparison_line(answer, language)
     elif query_type == "affordability":
@@ -135,7 +137,31 @@ def reply(answer: dict, *, query_type: str, beds: int | None = None, property_ty
         line = _lookup_line(answer, describe(beds, property_type), widened_from, language)
     if not line:
         return None
-    return _prefix(language, answer.get("area"), corrected_from, carried) + line
+    if widened_from and query_type == "comparison":
+        line = (f"I no see {widened_from} for these places, so I compare everything wey dey there. " if language == "pcm"
+                else f"There's no {widened_from} listed in these areas, so I compared everything listed there. ") + line
+    return _prefix(language, answer.get("area"), corrected_from, carried) + _capitalise(line)
+
+
+def _capitalise(line: str) -> str:
+    return line[:1].upper() + line[1:]
+
+
+def cheapest_line(ranked: list[dict], what: str | None, language: str = "en", near: str | None = None) -> str:
+    """Wale's line for "which area is cheapest?", naming the top three with their typical yearly rent."""
+    pcm = language == "pcm"
+    thing = what or ("house" if pcm else "rent")
+    if not ranked:
+        if pcm:
+            return f"Listing never plenty reach to rank areas for {thing} yet."
+        return f"There aren't enough listings to rank areas for {thing} yet."
+    top = [f"{o['area']} ({naira(o['median'])})" for o in ranked[:3]]
+    names = top[0] if len(top) == 1 else ", ".join(top[:-1]) + " and " + top[-1]
+    if pcm:
+        where = f" near {near}" if near else ""
+        return f"Area wey cheap pass{where} for {thing} now na {names} a year, from wetin listings dey show."
+    lead = f"Near {near}, the cheapest" if near else "The cheapest"
+    return f"{lead} areas for {thing} right now are {names} a year, going by typical rent in areas with at least 4 listings."
 
 
 def follow_ups(area: str | None, area_buckets: dict[str, int], asked_bucket: str | None, median: float | None) -> list[str]:
