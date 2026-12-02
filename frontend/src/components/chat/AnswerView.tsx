@@ -17,10 +17,10 @@ type Props = {
 export function AnswerView(props: Props) {
   const lead = props.result.answer?.lead;
   if (!lead) return <AnswerBody {...props} />;
-  // A user who wrote in Pidgin gets one line from Wale in Pidgin above the figures.
+  // Wale's one-line reply, in English or Pidgin, above the figures it describes.
   return (
     <div className="space-y-3">
-      <p className="fade-in text-[15px] font-semibold">{lead}</p>
+      <p className="fade-in text-[15px] font-semibold leading-relaxed">{lead}</p>
       <AnswerBody {...props} />
     </div>
   );
