@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from db import get_engine
 from observability.tracer import record_call
+from query import property_types
 from query.entities import PropertyEntities, QueryType
 from scraping.location_normalizer import normalize_location
 
@@ -15,23 +16,37 @@ COMPARISON_RESULT_LIMIT = 5
 SPARSE_AREA_THRESHOLD = 3
 
 
+def resolve_area(area: str | None) -> str | None:
+    """The stored area name for what the user typed ("ogba" -> "Ogba", "Ogba, Ikeja" -> "Ikeja")."""
+    if not area:
+        return None
+    try:
+        return normalize_location(area).get("area") or area
+    except Exception:
+        return area
+
+
+def _area_filter(area: str, params: dict) -> str:
+    # A listing posted as "Ogba, Ikeja" is stored under Ikeja with Ogba as its subarea,
+    # so a search for Ogba checks both.
+    params["area"] = area
+    return "(lower(area) = lower(:area) OR lower(subarea) = lower(:area))"
+
+
 def build_lookup_query(entities: PropertyEntities):
     filters = ["is_duplicate_of IS NULL"]
     params: dict[str, Any] = {"limit": LOOKUP_RESULT_LIMIT}
 
     if entities.area:
-        normalized = normalize_location(entities.area)
-        resolved_area = normalized.get("area") or entities.area
-        filters.append("area = :area")
-        params["area"] = resolved_area
+        filters.append(_area_filter(resolve_area(entities.area), params))
 
     if entities.beds is not None:
         filters.append("bedrooms = :beds")
         params["beds"] = entities.beds
 
-    if entities.listing_type is not None:
-        filters.append("listing_type = :listing_type")
-        params["listing_type"] = entities.listing_type.value
+    type_filter = property_types.sql_filter(entities.property_type, params)
+    if type_filter:
+        filters.append(type_filter)
 
     if entities.listing_type is not None:
         filters.append("listing_type = :listing_type")
@@ -73,10 +88,7 @@ def build_affordability_query(entities: PropertyEntities):
     filters.append(f"{annual_price} <= :stretch_budget")
 
     if entities.area:
-        normalized = normalize_location(entities.area)
-        resolved_area = normalized.get("area") or entities.area
-        filters.append("area = :area")
-        params["area"] = resolved_area
+        filters.append(_area_filter(resolve_area(entities.area), params))
 
     if entities.beds is not None:
         filters.append("bedrooms = :beds")
@@ -86,9 +98,9 @@ def build_affordability_query(entities: PropertyEntities):
         filters.append("listing_type = :listing_type")
         params["listing_type"] = entities.listing_type.value
 
-    if entities.property_type:
-        filters.append("property_type = :property_type")
-        params["property_type"] = entities.property_type
+    type_filter = property_types.sql_filter(entities.property_type, params)
+    if type_filter:
+        filters.append(type_filter)
 
     where_clause = " AND ".join(filters)
     sql = text(f"""
@@ -200,26 +212,20 @@ def run_comparison(entities: PropertyEntities) -> dict:
 def fetch_rent_stats(area=None, beds=None, property_type=None):
     from query.stats import annualized_price, bucket_for
 
-    normalized_area = None
-    if area:
-        try:
-            normalized_area = normalize_location(area).get("area") or area
-        except Exception:
-            normalized_area = area
+    normalized_area = resolve_area(area)
     filters = ["is_duplicate_of IS NULL", "price_ngn IS NOT NULL", "price_ngn > 0", "listing_type = 'rent'"]
     params: dict[str, Any] = {}
     if normalized_area:
-        filters.append("area = :area")
-        params["area"] = normalized_area
+        filters.append(_area_filter(normalized_area, params))
     if beds is not None:
         filters.append("bedrooms = :beds")
         params["beds"] = beds
-    if property_type:
-        filters.append("property_type = :property_type")
-        params["property_type"] = property_type
+    type_filter = property_types.sql_filter(property_type, params)
+    if type_filter:
+        filters.append(type_filter)
     where_clause = " AND ".join(filters)
     sql = text(
-        f"SELECT price_ngn, price_period, bedrooms, property_type, created_at, scraped_at FROM listings WHERE {where_clause}"
+        f"SELECT price_ngn, price_period, bedrooms, property_type, title, created_at, scraped_at FROM listings WHERE {where_clause}"
     )
     engine = get_engine()
     record_call("db")
@@ -233,7 +239,7 @@ def fetch_rent_stats(area=None, beds=None, property_type=None):
         if annual is None:
             continue
         all_values.append(annual)
-        bucket = bucket_for(row["bedrooms"], row["property_type"])
+        bucket = bucket_for(row["bedrooms"], row["property_type"], row.get("title"))
         if bucket in buckets:
             buckets[bucket].append(annual)
         for key in ("created_at", "scraped_at"):
