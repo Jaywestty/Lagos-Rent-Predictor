@@ -26,7 +26,10 @@ export type ChatAnswer = {
   no_data?: NoDataHelp | null;
   greeting?: Greeting | null;
   language?: "en" | "pcm";
+  /** Wale's one-line reply above the card, written from the card's own figures. */
   lead?: string | null;
+  /** What the user asked for when nothing matched and the search was widened. */
+  widened_from?: string | null;
 };
 export type Greeting = { title: string; body: string; can: string[]; close: string; examples: string[] };
 export type NoDataHelp = { area: string | null; covered?: boolean; area_listings?: number; did_you_mean?: string | null; suggestions?: string[] };
