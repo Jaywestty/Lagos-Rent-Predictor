@@ -14,11 +14,12 @@ from pydantic import BaseModel
 
 from advice.advice_engine import answer_advice_query
 from config import REQUEST_TIMEOUT_SECONDS
-from conversation import followup, persona, replies
+from conversation import followup, intents, persona, replies
 from conversation.session import load_session_entities, save_session_entities
 from entrypoints.rate_limit import Limited, device_id, limiter, masked
 from observability.events import install_http_middleware, record_error
 from observability.tracer import start_trace, trace_stage
+from query import places, property_types
 from query.answer import ChatAnswer, Clarification, compute_contract
 from query.entities import EntityExtractionError, QueryType, extract_entities
 from query.query_engine import fetch_rent_stats, run_affordability, run_comparison, run_lookup
@@ -111,11 +112,17 @@ def _enrich_with_contract(legacy: dict, entities, request_id: str, latency_ms: f
     if entities.query_type == QueryType.AFFORDABILITY:
         budget = payload["answer"]["budget"] = _budget_contract(payload, entities)
         if budget and not budget["within_count"] and entities.area:
-            # Nothing fits here, so point to where the same money does work.
-            payload["answer"]["follow_ups"] = [f"What can {replies.naira(budget['yearly'])} get me in Lagos?",
-                                               f"How much is rent in {entities.area}?"]
+            # Nothing fits here, so point to nearby areas and to where the same money does work.
+            money = replies.naira(budget["yearly"])
+            near = [f"What can {money} get me in {n}?" for n in places.nearby(entities.area, 2)]
+            payload["answer"]["follow_ups"] = [*near, f"What can {money} get me in Lagos?"][:3]
+    if entities.query_type == QueryType.COMPARISON:
+        areas = [o.get("area") for o in (payload["answer"].get("comparison") or {}).get("options", []) if o.get("area")]
+        payload["answer"]["follow_ups"] = [f"How much is rent in {a}?" for a in areas[:2]] + ["Which area is cheapest?"]
     if payload["answer"].get("status") == "no_data":
-        payload["answer"]["no_data"] = _no_data_help(entities)
+        help_ = payload["answer"]["no_data"] = _no_data_help(entities)
+        # Sizes in an area we don't cover would find nothing too, so suggest nearby areas instead.
+        payload["answer"]["follow_ups"] = [f"How much is rent in {a}?" for a in (help_.get("nearby") or [])[:2]]
     if entities.query_type == QueryType.LOOKUP and payload["answer"].get("status") in ("success", "low_data"):
         payload["answer"]["follow_ups"] = _data_follow_ups(entities, stats, payload["answer"].get("median"))
     is_sale = bool(entities.listing_type and entities.listing_type.value == "sale")
@@ -175,21 +182,66 @@ def _widen_empty_lookup(entities):
     return None
 
 
-def _correct_area(entities):
-    """Fix a misspelt covered area ("Yabba" -> "Yaba") before searching. Returns (entities, original or None)."""
+def _widen_empty_comparison(entities, results: dict):
+    """When no option in a comparison has listings, drop the type, then the size, from every option."""
+    if any(results.values()) or not entities.comparison_options:
+        return None
+    opts = entities.comparison_options
+    asked = replies.describe(opts[0].beds, opts[0].property_type)
+    for update in ({"property_type": None}, {"property_type": None, "beds": None}):
+        if all(all(getattr(o, k) is None for k in update) for o in opts):
+            continue
+        wider = entities.model_copy(update={"comparison_options": [o.model_copy(update=update) for o in opts]})
+        found = run_comparison(wider)
+        if any(found.values()):
+            logger.info("Widened empty comparison by dropping {}", list(update))
+            return wider, found, asked
+    return None
+
+
+def _correct_area(entities, question: str = ""):
+    """The stored name for the place the user named: shorthand ("VI"), a subarea ("Lekki Phase 1")
+    or a misspelling ("Yabba"). Returns (entities, what the user typed if it was a spelling fix)."""
     if not entities.area or entities.query_type not in (QueryType.LOOKUP, QueryType.AFFORDABILITY):
         return entities, None
-    from query.market import correct_area
-
     try:
-        fixed = correct_area(entities.area)
+        name, is_fix = places.correction(entities.area, question)
     except Exception as exc:
         logger.warning("area correction unavailable: {}", exc)
         return entities, None
-    if not fixed:
+    if not name:
         return entities, None
-    logger.info("Corrected area {} -> {}", entities.area, fixed)
-    return entities.model_copy(update={"area": fixed}), entities.area
+    logger.info("Area {} searched as {}", entities.area, name)
+    return entities.model_copy(update={"area": name}), (entities.area if is_fix else None)
+
+
+def _cheapest_answer(question: str, entities, previous, language: str, request_id: str) -> dict:
+    """"Which area is cheapest?": covered areas ranked by typical rent for the size asked about.
+
+    With an area named ("cheapest area near Yaba") the ranking covers that area and its neighbours.
+    A size or type not restated is taken from the previous question ("which side cheap pass?").
+    """
+    from query.query_engine import cheapest_areas
+
+    beds, ptype = entities.beds, entities.property_type or property_types.type_in_words(question)
+    if previous is not None and not followup.says_beds(question) and not property_types.mentions_type(question):
+        beds, ptype = previous.beds, previous.property_type
+    named = _area_named_in(question)
+    near = [named, *places.nearby(named)] if named else None
+    ranked = cheapest_areas(beds=beds, property_type=ptype, among=near)
+    what = replies.describe(beds, ptype)
+    ans = ChatAnswer(status="success" if ranked else "no_data", request_id=request_id, language=language,
+                     listing_count=sum(o["count"] for o in ranked), property_type=ptype,
+                     confidence="normal" if ranked else "insufficient")
+    payload = {"query_type": "cheapest", "message": "", "options": [], "answer": ans.model_dump(mode="json")}
+    payload["answer"]["comparison"] = {"options": ranked} if ranked else None
+    payload["answer"]["lead"] = replies.cheapest_line(ranked, what, language, near=named)
+    if ranked:
+        ask = (lambda a: f"{what[0].upper()}{what[1:]} in {a}") if what else (lambda a: f"How much is rent in {a}?")
+        payload["answer"]["follow_ups"] = [ask(o["area"]) for o in ranked[:2]] + [f"Is {ranked[0]['area']} a good area to live in?"]
+    else:
+        payload["answer"]["no_data"] = {"area": named, "covered": False, "suggestions": places.nearby(named) if named else []}
+    return payload
 
 
 MAX_QUESTION_CHARS = 400
@@ -255,8 +307,11 @@ def _no_data_help(entities) -> dict:
         return {"area": asked or None}
     names = [a["area"] for a in covered]
     by_name = {a["area"].lower(): a for a in covered}
+    near = places.nearby(asked) if asked else []
+    # Nearby covered areas first, so someone in Mile 12 is pointed to Ketu, not Ikoyi.
+    suggestions = list(dict.fromkeys([*near, *names]))[:6]
     help_: dict = {"area": asked or None, "covered": False, "area_listings": 0, "did_you_mean": None,
-                   "suggestions": names[:6]}
+                   "suggestions": suggestions, "nearby": near}
     if asked:
         exact = by_name.get(asked.lower())
         if exact:
@@ -402,13 +457,33 @@ def query_listings(request: QueryRequest, http_request: Request):
     if entities.query_type == QueryType.OUT_OF_SCOPE:
         return _out_of_scope_payload(request_id, (time.perf_counter() - t0) * 1000, language)
     entities = _route_price_questions_to_listings(request.query, entities)
+    # "Is 5m too much for a 2 bedroom in Surulere?" is answered from listings, with a verdict.
+    asked_price = intents.asked_price(question)
+    if asked_price:
+        area = entities.area or _area_named_in(question)
+        if area:
+            update: dict = {"query_type": QueryType.LOOKUP, "area": area, "budget_ngn": None}
+            if entities.beds is None and (m := _BEDS_IN_TEXT.search(question)):
+                update["beds"] = int(m.group(1))
+            entities = entities.model_copy(update=update)
+        else:
+            asked_price = None
+    wants_cheapest = not asked_price and intents.wants_cheapest(question) and (
+        not _area_named_in(question) or bool(re.search(r"\b(area|areas|side|place|places|part|axis)\b", question, re.I)))
     entities = followup.drop_stale_carryover(question, entities, previous_entities)
-    entities, corrected_from = _correct_area(entities)
+    if entities.query_type in (QueryType.LOOKUP, QueryType.AFFORDABILITY) and not entities.property_type:
+        # The model sometimes misses a type the user named ("room and parlour" is a mini flat).
+        if said := property_types.type_in_words(question):
+            entities = entities.model_copy(update={"property_type": said})
+    entities, corrected_from = _correct_area(entities, question)
     carried = followup.carried_label(question, entities, previous_entities)
     searched, widened_from = entities, None  # what was actually searched, after any widening
-    query_type_value = entities.query_type.value
+    query_type_value = "cheapest" if wants_cheapest else entities.query_type.value
     try:
-        if entities.query_type == QueryType.LOOKUP:
+        if wants_cheapest:
+            with trace_stage("query_execution", query_type_value):
+                cheapest_payload = _cheapest_answer(question, entities, previous_entities, language, request_id)
+        elif entities.query_type == QueryType.LOOKUP:
             with trace_stage("query_execution", query_type_value):
                 listings = run_lookup(entities)
                 if not listings:
@@ -423,7 +498,10 @@ def query_listings(request: QueryRequest, http_request: Request):
         elif entities.query_type == QueryType.COMPARISON:
             with trace_stage("query_execution", query_type_value):
                 comp_result = run_comparison(entities)
-            result = build_comparison_response(entities, comp_result)
+                wider = _widen_empty_comparison(entities, comp_result)
+                if wider:
+                    searched, comp_result, widened_from = wider
+            result = build_comparison_response(searched, comp_result)
         elif entities.query_type == QueryType.ADVICE:
             with trace_stage("advice_synthesis", query_type_value):
                 result = answer_advice_query(entities.resolved_query or request.query, language=language)
@@ -446,7 +524,10 @@ def query_listings(request: QueryRequest, http_request: Request):
     latency_ms = (time.perf_counter() - t0) * 1000
     if request.session_id:
         save_session_entities(request.session_id, entities)
-    if entities.query_type == QueryType.ADVICE:
+    if wants_cheapest:
+        payload = cheapest_payload
+        payload["answer"]["latency_ms"] = round(latency_ms, 2)
+    elif entities.query_type == QueryType.ADVICE:
         payload = result if isinstance(result, dict) else {"message": str(result)}
         payload["answer"] = ChatAnswer(
             status="success", location=entities.area, area=entities.area, property_type=entities.property_type,
@@ -455,7 +536,15 @@ def query_listings(request: QueryRequest, http_request: Request):
     else:
         payload = _enrich_with_contract(result, searched, request_id, latency_ms)
     payload["answer"]["language"] = language
-    if entities.query_type != QueryType.ADVICE:
+    if asked_price and payload["answer"].get("status") in ("success", "low_data"):
+        # Wale's verdict on the price the user was quoted, against this area's figures.
+        line = intents.verdict_line(asked_price, payload["answer"], replies.describe(searched.beds, searched.property_type), language)
+        if line:
+            payload["answer"]["lead"] = line
+            payload["answer"]["price_check"] = {**asked_price, "verdict": intents.verdict(asked_price["yearly"], payload["answer"])}
+            if payload["answer"]["price_check"]["verdict"] in ("above", "well_above"):
+                payload["answer"]["follow_ups"] = ["How can I negotiate my rent down?", *payload["answer"].get("follow_ups", [])][:3]
+    elif not wants_cheapest and entities.query_type != QueryType.ADVICE:
         # Wale's line above the card, written from its own figures in the user's language.
         line = replies.reply(payload["answer"], query_type=query_type_value, beds=searched.beds,
                              property_type=searched.property_type, language=language,
