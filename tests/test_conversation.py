@@ -125,15 +125,47 @@ def test_carried_label_names_what_was_kept():
 # ---- area spelling ------------------------------------------------------------
 
 
-def test_misspelt_area_is_corrected_but_uncovered_area_is_not():
-    from query import market
+NAMES = (["Lekki", "Yaba", "Ikorodu", "Ogba", "Victoria Island", "Ajah", "Shomolu", "Ketu", "Ogudu"],
+         {"ifako ogba": "Ifako Ogba", "lekki phase 1": "Lekki Phase 1", "sangotedo": "Sangotedo"})
 
-    with patch.object(market, "_known_names", return_value=(["Lekki", "Yaba", "Ikorodu", "Ogba"], {"ifako ogba"})):
-        assert market.correct_area("Yabba") == "Yaba"
-        assert market.correct_area("Ikorodo") == "Ikorodu"
-        assert market.correct_area("Yaba") is None
-        assert market.correct_area("Badagry") is None
-        assert market.correct_area("Ifako Ogba") is None  # a known subarea is searched as it is
+
+def test_misspelt_area_is_corrected_but_uncovered_area_is_not():
+    from query import places
+
+    with patch.object(places, "known_names", return_value=NAMES):
+        assert places.correction("Yabba", "self con in Yabba") == ("Yaba", True)
+        assert places.correction("Ikorodo") == ("Ikorodu", True)
+        assert places.correction("Yaba") == (None, False)
+        assert places.correction("Badagry") == (None, False)
+        assert places.correction("Ifako Ogba") == (None, False)  # a known subarea is searched as it is
+
+
+def test_shorthand_and_subareas_resolve_without_claiming_a_typo():
+    from query import places
+
+    with patch.object(places, "known_names", return_value=NAMES):
+        assert places.resolve("VI") == "Victoria Island"
+        assert places.resolve("v.i") == "Victoria Island"
+        assert places.resolve("Lekki phase 1") == "Lekki Phase 1"
+        assert places.resolve("lekki ph 1") == "Lekki Phase 1"
+        assert places.resolve("sangotedo") == "Sangotedo"
+        assert places.correction("VI", "rent in VI") == ("Victoria Island", False)
+
+
+def test_pidgin_particle_after_an_area_is_not_a_typo():
+    from query import places
+
+    with patch.object(places, "known_names", return_value=NAMES):
+        name, is_fix = places.correction("lekki o", "omo rent don cost for lekki o")
+        assert name == "Lekki" and is_fix is False
+
+
+def test_nearby_areas_for_places_we_dont_cover():
+    from query import places
+
+    with patch.object(places, "known_names", return_value=NAMES):
+        assert places.nearby("Mile 12")[:2] == ["Ketu", "Ogudu"]
+        assert places.nearby("somewhere unknown") == []
 
 
 # ---- Wale's reply ---------------------------------------------------------------
@@ -204,7 +236,7 @@ def _chat(question, entities, previous=None, lookup=None):
          patch("entrypoints.api.load_session_entities", return_value=previous), \
          patch("entrypoints.api.save_session_entities"), \
          patch("entrypoints.api.limiter"), \
-         patch("query.market.correct_area", return_value=None), \
+         patch("query.places.correction", return_value=(None, False)), \
          patch("entrypoints.api.fetch_rent_stats", return_value=STATS), \
          patch("entrypoints.api.run_lookup", side_effect=lookup or (lambda e: [ROW])) as run:
         body = TestClient(app).post("/api/chat", json={"query": question, "session_id": "6f1c2d3e-0000-4000-8000-000000000001"}).json()
@@ -236,7 +268,7 @@ def test_misspelt_area_is_searched_as_the_real_area():
     typo = PropertyEntities(query_type=QueryType.LOOKUP, area="Yabba", property_type="self contain")
     with patch("entrypoints.api.extract_entities", return_value=typo), \
          patch("entrypoints.api.limiter"), \
-         patch("query.market.correct_area", return_value="Yaba"), \
+         patch("query.places.correction", return_value=("Yaba", True)), \
          patch("entrypoints.api.fetch_rent_stats", return_value={**STATS, "area": "Yaba"}), \
          patch("entrypoints.api.run_lookup", return_value=[ROW]) as run:
         answer = TestClient(app).post("/api/chat", json={"query": "self contain in Yabba"}).json()["answer"]
