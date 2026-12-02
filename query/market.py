@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from config import LIMITED_CONFIDENCE_MAX, LOW_DATA_MAX, PERCENTILE_MIN_COUNT
 from db import get_engine
-from query.stats import annualized_price, bucket_for, classify, summarize_values
+from query.stats import PLAUSIBLE_PRICE_SQL, annualized_price, bucket_for, classify, summarize_values
 from scraping.location_normalizer import normalize_location
 
 BUCKETS = ("self_contain", "one_bedroom", "two_bedroom", "three_bedroom")
@@ -24,7 +24,8 @@ BUCKET_LABELS = {
 }
 BEDS_TO_BUCKET = {1: "one_bedroom", 2: "two_bedroom", 3: "three_bedroom"}
 
-_BASE_WHERE = "is_duplicate_of IS NULL AND listing_type = 'rent' AND price_ngn IS NOT NULL AND price_ngn > 0 AND area IS NOT NULL"
+_BASE_WHERE = ("is_duplicate_of IS NULL AND listing_type = 'rent' AND price_ngn IS NOT NULL AND price_ngn > 0 "
+               f"AND area IS NOT NULL AND {PLAUSIBLE_PRICE_SQL}")
 
 
 def canonical_area(area: str | None) -> str | None:
@@ -74,40 +75,6 @@ def list_areas(min_count: int = 1) -> list[dict]:
         })
     out.sort(key=lambda a: (-int(a["listing_count"] or 0), str(a["area"])))
     return out
-
-
-_NAMES_TTL_SECONDS = 600
-_names_cache: dict = {"at": 0.0, "areas": [], "subareas": set()}
-
-
-def _known_names() -> tuple[list[str], set[str]]:
-    """Areas with rent listings and every stored subarea, cached for ten minutes."""
-    import time
-
-    if time.monotonic() - _names_cache["at"] > _NAMES_TTL_SECONDS:
-        with get_engine().connect() as conn:
-            areas = conn.execute(text(f"SELECT area FROM listings WHERE {_BASE_WHERE} GROUP BY area ORDER BY COUNT(*) DESC")).scalars().all()
-            subs = conn.execute(text("SELECT DISTINCT lower(subarea) FROM listings WHERE subarea IS NOT NULL")).scalars().all()
-        _names_cache.update(at=time.monotonic(), areas=list(areas), subareas=set(subs))
-    return _names_cache["areas"], _names_cache["subareas"]
-
-
-def correct_area(area: str | None) -> str | None:
-    """A covered area the user most likely meant ("Yabba" -> "Yaba"), or None when nothing needs fixing.
-
-    Only a close spelling match is corrected; an area we simply don't cover is left alone,
-    so the no-data answer can say so honestly.
-    """
-    from rapidfuzz import fuzz, process
-
-    canon = canonical_area(area)
-    if not canon:
-        return None
-    areas, subareas = _known_names()
-    if canon.lower() in {a.lower() for a in areas} or canon.lower() in subareas:
-        return None
-    match = process.extractOne(canon, areas, scorer=fuzz.ratio, score_cutoff=80)
-    return match[0] if match else None
 
 
 def area_stats(area: str) -> dict:
