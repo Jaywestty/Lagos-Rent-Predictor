@@ -32,7 +32,7 @@ function AnswerBody({ result, question, onAsk, onRetry, suggestions }: Props) {
   if (advice) return <AdviceAnswer advice={advice} />;
   if (!answer) return null;
   if (answer.comparison?.options?.length && answer.status !== "error" && answer.status !== "out_of_scope") {
-    return <ComparisonAnswer answer={answer} />;
+    return <ComparisonAnswer answer={answer} onAsk={onAsk} />;
   }
   if (answer.status === "success" || answer.status === "low_data") {
     return (
