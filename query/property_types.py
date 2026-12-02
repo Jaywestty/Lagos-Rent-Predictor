@@ -14,7 +14,8 @@ _GROUPS: dict[str, dict] = {
     "self_contain": {
         "label": "self contain",
         "words": r"self[ -]?con(tain(ed)?)?|selfcon|self[ -]?contained|studio|single room|room self|a room|one room|1 room",
-        "sql": f"(property_type ILIKE '%self%' OR title ~* '{_SELF_CON_TITLE}')",
+        # A room in a shared flat is a different, cheaper thing, so it is left out.
+        "sql": f"((property_type ILIKE '%self%' OR title ~* '{_SELF_CON_TITLE}') AND COALESCE(title, '') !~* 'shared')",
     },
     "mini_flat": {
         "label": "mini flat",
@@ -45,8 +46,9 @@ _GROUPS: dict[str, dict] = {
         "sql": "(property_type ILIKE '%penthouse%' OR title ILIKE '%penthouse%')",
     },
 }
-# Checked in this order, so "mini flat" is never read as a plain "flat".
-_ORDER = ["self_contain", "mini_flat", "duplex", "bungalow", "penthouse", "flat"]
+# Checked in this order, so "mini flat" is never read as a plain "flat"
+# and "a room and parlour" is never read as "a room".
+_ORDER = ["mini_flat", "self_contain", "duplex", "bungalow", "penthouse", "flat"]
 _WORDS = {g: re.compile(rf"(?<![a-z])(?:{_GROUPS[g]['words']})(?![a-z])", re.IGNORECASE) for g in _ORDER}
 _ANY_TYPE = re.compile(r"(?<![a-z])(?:" + "|".join(_GROUPS[g]["words"] for g in _ORDER) + r")(?![a-z])", re.IGNORECASE)
 
@@ -84,6 +86,8 @@ def sql_filter(property_type: str | None, params: dict) -> str | None:
 
 
 def is_self_contain(property_type: str | None, title: str | None = None) -> bool:
+    if re.search(r"shared", title or "", re.IGNORECASE):
+        return False
     if "self" in (property_type or "").lower():
         return True
     return bool(re.search(_SELF_CON_TITLE, title or "", re.IGNORECASE))
@@ -92,3 +96,12 @@ def is_self_contain(property_type: str | None, title: str | None = None) -> bool
 def mentions_type(text: str | None) -> bool:
     """True when the user's own words name a property type."""
     return bool(_ANY_TYPE.search(text or ""))
+
+
+def type_in_words(text: str | None) -> str | None:
+    """The property type the user's own words name ("room and parlour" -> "mini flat"), or None.
+
+    A plain "flat" is ignored: "2 bedroom flat" is how most people say "2 bedroom".
+    """
+    g = group_of(text)
+    return _GROUPS[g]["label"] if g and g != "flat" else None
