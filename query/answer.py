@@ -57,6 +57,7 @@ class ChatAnswer(BaseModel):
     language: str = "en"  # "en" or "pcm" (Nigerian Pidgin), matching how the user wrote
     lead: str | None = None  # Wale's one-line reply above the card, in English or Pidgin
     widened_from: str | None = None  # what the user asked for, when nothing matched and the search was widened
+    price_check: dict | None = None  # a quoted price checked against this area: amount, period, yearly, verdict
 
 
 def compute_contract(values_by_bucket, all_values, area=None, location=None, property_type=None, data_as_of=None, request_id="", latency_ms=0.0):
