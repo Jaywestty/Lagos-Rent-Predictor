@@ -248,7 +248,7 @@ Pushes to `main` redeploy both hosts, and the service worker picks up the new ve
 ## Testing and quality
 
 ```bash
-uv run pytest                       # 178 backend tests; they never touch the real database
+uv run pytest                       # 228 backend tests; they never touch the real database
 uv run ruff check
 npm test --prefix frontend          # 22 frontend tests
 npm run lint --prefix frontend
