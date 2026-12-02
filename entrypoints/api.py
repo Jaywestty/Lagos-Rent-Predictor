@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from advice.advice_engine import answer_advice_query
 from config import REQUEST_TIMEOUT_SECONDS
-from conversation import persona
+from conversation import followup, persona, replies
 from conversation.session import load_session_entities, save_session_entities
 from entrypoints.rate_limit import Limited, device_id, limiter, masked
 from observability.events import install_http_middleware, record_error
@@ -109,9 +109,15 @@ def _enrich_with_contract(legacy: dict, entities, request_id: str, latency_ms: f
         payload["answer"]["status"] = "success" if any(counts) else "no_data"
         payload["answer"]["listing_count"] = sum(counts)
     if entities.query_type == QueryType.AFFORDABILITY:
-        payload["answer"]["budget"] = _budget_contract(payload, entities)
+        budget = payload["answer"]["budget"] = _budget_contract(payload, entities)
+        if budget and not budget["within_count"] and entities.area:
+            # Nothing fits here, so point to where the same money does work.
+            payload["answer"]["follow_ups"] = [f"What can {replies.naira(budget['yearly'])} get me in Lagos?",
+                                               f"How much is rent in {entities.area}?"]
     if payload["answer"].get("status") == "no_data":
         payload["answer"]["no_data"] = _no_data_help(entities)
+    if entities.query_type == QueryType.LOOKUP and payload["answer"].get("status") in ("success", "low_data"):
+        payload["answer"]["follow_ups"] = _data_follow_ups(entities, stats, payload["answer"].get("median"))
     is_sale = bool(entities.listing_type and entities.listing_type.value == "sale")
     if is_sale:
         payload["answer"]["status"] = "out_of_scope"
@@ -124,6 +130,66 @@ def _enrich_with_contract(legacy: dict, entities, request_id: str, latency_ms: f
                 question="Which area are you looking for?", options=["Gbagada", "Yaba", "Ikeja", "Surulere"]
             ).model_dump(mode="json")
     return payload
+
+
+def _asked_bucket(entities) -> str | None:
+    from query.property_types import group_of
+
+    if group_of(entities.property_type) == "self_contain":
+        return "self_contain"
+    return {1: "one_bedroom", 2: "two_bedroom", 3: "three_bedroom"}.get(entities.beds)
+
+
+def _data_follow_ups(entities, stats: dict, median) -> list[str]:
+    """Suggest the other sizes this area actually has listings for."""
+    area = stats.get("area") or entities.area
+    buckets = stats.get("buckets") or {}
+    if area and (entities.beds is not None or entities.property_type):
+        try:
+            buckets = fetch_rent_stats(area=area)["buckets"]
+        except Exception as exc:
+            logger.warning("area follow-ups unavailable: {}", exc)
+    counts = {b: len(v) for b, v in buckets.items()}
+    return replies.follow_ups(area, counts, _asked_bucket(entities), median)
+
+
+def _widen_empty_lookup(entities):
+    """When a size or type finds nothing in a covered area, show what the area does have.
+
+    Tries dropping the type, then the size, then both. Returns (wider entities, listings,
+    what the user asked for in words) or None.
+    """
+    if entities.query_type != QueryType.LOOKUP or not entities.area:
+        return None
+    has_type, has_beds = bool(entities.property_type), entities.beds is not None
+    if not (has_type or has_beds):
+        return None
+    tries = [{"property_type": None}, {"beds": None}] if has_type and has_beds else []
+    tries.append({"property_type": None, "beds": None})
+    for update in tries:
+        wider = entities.model_copy(update=update)
+        rows = run_lookup(wider)
+        if rows:
+            logger.info("Widened empty lookup by dropping {}", list(update))
+            return wider, rows, replies.describe(entities.beds, entities.property_type)
+    return None
+
+
+def _correct_area(entities):
+    """Fix a misspelt covered area ("Yabba" -> "Yaba") before searching. Returns (entities, original or None)."""
+    if not entities.area or entities.query_type not in (QueryType.LOOKUP, QueryType.AFFORDABILITY):
+        return entities, None
+    from query.market import correct_area
+
+    try:
+        fixed = correct_area(entities.area)
+    except Exception as exc:
+        logger.warning("area correction unavailable: {}", exc)
+        return entities, None
+    if not fixed:
+        return entities, None
+    logger.info("Corrected area {} -> {}", entities.area, fixed)
+    return entities.model_copy(update={"area": fixed}), entities.area
 
 
 MAX_QUESTION_CHARS = 400
@@ -336,12 +402,20 @@ def query_listings(request: QueryRequest, http_request: Request):
     if entities.query_type == QueryType.OUT_OF_SCOPE:
         return _out_of_scope_payload(request_id, (time.perf_counter() - t0) * 1000, language)
     entities = _route_price_questions_to_listings(request.query, entities)
+    entities = followup.drop_stale_carryover(question, entities, previous_entities)
+    entities, corrected_from = _correct_area(entities)
+    carried = followup.carried_label(question, entities, previous_entities)
+    searched, widened_from = entities, None  # what was actually searched, after any widening
     query_type_value = entities.query_type.value
     try:
         if entities.query_type == QueryType.LOOKUP:
             with trace_stage("query_execution", query_type_value):
                 listings = run_lookup(entities)
-            result = build_lookup_response(entities, listings)
+                if not listings:
+                    wider = _widen_empty_lookup(entities)
+                    if wider:
+                        searched, listings, widened_from = wider
+            result = build_lookup_response(searched, listings)
         elif entities.query_type == QueryType.AFFORDABILITY:
             with trace_stage("query_execution", query_type_value):
                 aff_result = run_affordability(entities)
@@ -379,11 +453,20 @@ def query_listings(request: QueryRequest, http_request: Request):
             request_id=request_id, latency_ms=round(latency_ms, 2), message=payload.get("answer", ""),
         ).model_dump(mode="json")
     else:
-        payload = _enrich_with_contract(result, entities, request_id, latency_ms)
+        payload = _enrich_with_contract(result, searched, request_id, latency_ms)
     payload["answer"]["language"] = language
+    if entities.query_type != QueryType.ADVICE:
+        # Wale's line above the card, written from its own figures in the user's language.
+        line = replies.reply(payload["answer"], query_type=query_type_value, beds=searched.beds,
+                             property_type=searched.property_type, language=language,
+                             widened_from=widened_from, corrected_from=corrected_from, carried=carried)
+        if widened_from:
+            payload["answer"]["widened_from"] = widened_from
+        if line:
+            payload["answer"]["lead"] = line
+        elif language == "pcm":
+            payload["answer"]["lead"] = persona.pidgin_lead(payload["answer"])
     if language == "pcm" and entities.query_type != QueryType.ADVICE:
-        # Figures stay as they are; Wale adds one Pidgin line above them.
-        payload["answer"]["lead"] = persona.pidgin_lead(payload["answer"])
         if payload["answer"].get("clarification"):
             payload["answer"]["clarification"]["question"] = persona.CLARIFY_AREA["pcm"]
     try:
