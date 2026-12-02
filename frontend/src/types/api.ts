@@ -30,9 +30,12 @@ export type ChatAnswer = {
   lead?: string | null;
   /** What the user asked for when nothing matched and the search was widened. */
   widened_from?: string | null;
+  /** A price the user was quoted, checked against this area's figures. */
+  price_check?: PriceCheck | null;
 };
+export type PriceCheck = { amount: number; period: "year" | "month"; yearly: number; verdict: "well_below" | "below" | "about" | "above" | "well_above" };
 export type Greeting = { title: string; body: string; can: string[]; close: string; examples: string[] };
-export type NoDataHelp = { area: string | null; covered?: boolean; area_listings?: number; did_you_mean?: string | null; suggestions?: string[] };
+export type NoDataHelp = { area: string | null; covered?: boolean; area_listings?: number; did_you_mean?: string | null; suggestions?: string[]; nearby?: string[] };
 export type ComparisonOptionStat = { label: string; area: string | null; beds: number | null; property_type: string | null; median: number | null; min: number | null; max: number | null; count: number; confidence: "normal" | "limited" | "insufficient"; caveat: string | null };
 export type BudgetInfo = { amount: number; period: "year" | "month"; yearly: number; within_count: number; areas: { area: string; count: number }[]; stretch_count: number };
 export type SseEvent =
