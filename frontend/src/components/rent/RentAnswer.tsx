@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import type { BucketKey, ChatAnswer, Summary } from "../../types/api";
+import type { BucketKey, ChatAnswer, PriceCheck, Summary } from "../../types/api";
 import { BUCKET_LABELS, nairaShort, timeAgo } from "../../lib/format";
 import { saveSearch, track } from "../../services/api";
 import { PriceStrip, scaleFor } from "../charts/PriceStrip";
@@ -35,6 +35,25 @@ function Thumb({ up }: { up: boolean }) {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden style={up ? undefined : { transform: "scaleY(-1)" }}>
       <path d="M7 10v11H3V10zM7 10l5-7a2 2 0 0 1 3 2l-1 5h6a2 2 0 0 1 2 2l-2 8a2 2 0 0 1-2 1H7" />
     </svg>
+  );
+}
+
+const VERDICT = {
+  well_below: { label: "Well below typical", tone: "var(--action)", bg: "var(--soft)" },
+  below: { label: "Below typical", tone: "var(--action)", bg: "var(--soft)" },
+  about: { label: "About typical", tone: "var(--text)", bg: "var(--soft)" },
+  above: { label: "Above typical", tone: "var(--warn)", bg: "var(--sand)" },
+  well_above: { label: "Well above typical", tone: "var(--danger)", bg: "var(--sand)" },
+} as const;
+
+/** The price the user was quoted, placed against this area's typical rent. */
+function PriceVerdict({ check }: { check: PriceCheck }) {
+  const v = VERDICT[check.verdict] ?? VERDICT.about;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl px-4 py-3 text-[14px]" style={{ background: v.bg }}>
+      <span>Your price: <strong className="figure">{nairaShort(check.amount)}</strong> {check.period === "month" ? `a month (${nairaShort(check.yearly)} a year)` : "a year"}</span>
+      <span className="rounded-full px-2.5 py-0.5 text-[12px] font-semibold" style={{ color: v.tone, border: `1px solid ${v.tone}` }}>{v.label}</span>
+    </div>
   );
 }
 
@@ -107,6 +126,7 @@ export function RentAnswer({ answer, question, onAsk }: { answer: ChatAnswer; qu
             </p>
           </div>
         )}
+        {answer.price_check && <PriceVerdict check={answer.price_check} />}
         <p className="muted text-[13px]">
           From {answer.listing_count} listing{answer.listing_count === 1 ? "" : "s"}{freshness ? `, newest ${freshness}` : ""}. Monthly prices are converted to yearly.
         </p>

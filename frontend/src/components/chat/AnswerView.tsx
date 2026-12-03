@@ -17,10 +17,10 @@ type Props = {
 export function AnswerView(props: Props) {
   const lead = props.result.answer?.lead;
   if (!lead) return <AnswerBody {...props} />;
-  // A user who wrote in Pidgin gets one line from Wale in Pidgin above the figures.
+  // Wale's one-line reply, in English or Pidgin, above the figures it describes.
   return (
     <div className="space-y-3">
-      <p className="fade-in text-[15px] font-semibold">{lead}</p>
+      <p className="fade-in text-[15px] font-semibold leading-relaxed">{lead}</p>
       <AnswerBody {...props} />
     </div>
   );
@@ -32,7 +32,7 @@ function AnswerBody({ result, question, onAsk, onRetry, suggestions }: Props) {
   if (advice) return <AdviceAnswer advice={advice} />;
   if (!answer) return null;
   if (answer.comparison?.options?.length && answer.status !== "error" && answer.status !== "out_of_scope") {
-    return <ComparisonAnswer answer={answer} />;
+    return <ComparisonAnswer answer={answer} onAsk={onAsk} />;
   }
   if (answer.status === "success" || answer.status === "low_data") {
     return (

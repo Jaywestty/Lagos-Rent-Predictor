@@ -1,5 +1,22 @@
 
 
+_ANNUAL_SQL = "(CASE WHEN price_period = 'month' THEN price_ngn * 12 ELSE price_ngn END)"
+# Prices that can't be real rent, almost always a period or a figure typed wrong on the source
+# site: a yearly price tagged monthly (a mini flat at "₦4.5M a month"), or a 4 bedroom at ₦40k a
+# year. They stay in the database and on the admin data-quality page, but are left out of every
+# figure and listing answer so one bad row can't move a median or top a "cheapest" list.
+_IMPLAUSIBLE_SQL = (
+    "(price_period = 'month' AND (price_ngn > 3000000 OR (price_ngn >= 1000000 "
+    "AND COALESCE(area, '') NOT IN ('Ikoyi', 'Victoria Island'))))"
+    f" OR {_ANNUAL_SQL} < 150000"
+    f" OR (COALESCE(bedrooms, 0) >= 2 AND {_ANNUAL_SQL} < 500000)"
+    f" OR (COALESCE(bedrooms, 0) >= 4 AND {_ANNUAL_SQL} < 1000000)"
+    # A small flat above ₦30M a year outside Ikoyi and VI is a sale price or a typo.
+    f" OR (COALESCE(bedrooms, 1) <= 2 AND {_ANNUAL_SQL} > 30000000 AND COALESCE(area, '') NOT IN ('Ikoyi', 'Victoria Island'))"
+)
+PLAUSIBLE_PRICE_SQL = f"(price_ngn IS NULL OR NOT ({_IMPLAUSIBLE_SQL}))"
+
+
 def annualized_price(price_ngn, price_period):
     if price_ngn is None:
         return None
@@ -56,9 +73,11 @@ def classify(count, low_data_max=3, limited_max=9):
     return "success", "normal"
 
 
-def bucket_for(bedrooms, property_type):
-    pt = (property_type or "").lower()
-    if "self" in pt:
+def bucket_for(bedrooms, property_type, title=None):
+    from query.property_types import is_self_contain
+
+    # Many self contains are posted as a 1 bedroom "Flat-Apartment" titled "Self Con".
+    if is_self_contain(property_type, title):
         return "self_contain"
     if bedrooms == 1:
         return "one_bedroom"

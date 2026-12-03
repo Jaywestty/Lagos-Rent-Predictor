@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from config import LIMITED_CONFIDENCE_MAX, LOW_DATA_MAX, PERCENTILE_MIN_COUNT
 from db import get_engine
-from query.stats import annualized_price, bucket_for, classify, summarize_values
+from query.stats import PLAUSIBLE_PRICE_SQL, annualized_price, bucket_for, classify, summarize_values
 from scraping.location_normalizer import normalize_location
 
 BUCKETS = ("self_contain", "one_bedroom", "two_bedroom", "three_bedroom")
@@ -24,7 +24,8 @@ BUCKET_LABELS = {
 }
 BEDS_TO_BUCKET = {1: "one_bedroom", 2: "two_bedroom", 3: "three_bedroom"}
 
-_BASE_WHERE = "is_duplicate_of IS NULL AND listing_type = 'rent' AND price_ngn IS NOT NULL AND price_ngn > 0 AND area IS NOT NULL"
+_BASE_WHERE = ("is_duplicate_of IS NULL AND listing_type = 'rent' AND price_ngn IS NOT NULL AND price_ngn > 0 "
+               f"AND area IS NOT NULL AND {PLAUSIBLE_PRICE_SQL}")
 
 
 def canonical_area(area: str | None) -> str | None:
@@ -37,7 +38,7 @@ def canonical_area(area: str | None) -> str | None:
 
 
 def _rows(area: str | None = None) -> list[dict]:
-    sql = f"SELECT area, bedrooms, property_type, price_ngn, price_period, listed_at, scraped_at, created_at FROM listings WHERE {_BASE_WHERE}"
+    sql = f"SELECT area, bedrooms, property_type, title, price_ngn, price_period, listed_at, scraped_at, created_at FROM listings WHERE {_BASE_WHERE}"
     params = {}
     if area:
         sql += " AND lower(area) = lower(:area)"
@@ -87,7 +88,7 @@ def area_stats(area: str) -> dict:
         if v is None:
             continue
         all_values.append(v)
-        b = bucket_for(r["bedrooms"], r["property_type"])
+        b = bucket_for(r["bedrooms"], r["property_type"], r.get("title"))
         if b in buckets:
             buckets[b].append(v)
     status, confidence = classify(len(all_values), LOW_DATA_MAX, LIMITED_CONFIDENCE_MAX)
@@ -128,7 +129,7 @@ def write_snapshots() -> int:
             continue
         week = _week_start(when)
         groups[(week, r["area"], "all")].append(v)
-        b = bucket_for(r["bedrooms"], r["property_type"])
+        b = bucket_for(r["bedrooms"], r["property_type"], r.get("title"))
         if b:
             groups[(week, r["area"], b)].append(v)
     rows = []

@@ -38,7 +38,9 @@ export function NoDataState({ help, question = "", suggestions = [], onAsk }: No
     body = `We have ${help.area_listings ?? "some"} recent listings in ${area}, just none that match this size or type. Try a different size, or see everything in ${area}.`;
   } else if (area) {
     title = `We don't cover ${area} yet`;
-    body = `There are no recent listings for ${area}, so we can't give a price without guessing. New listings are added every week, mostly from the busiest parts of Lagos. You can still ask what living there is like.`;
+    body = help?.nearby?.length
+      ? `There are no recent listings for ${area}, so we can't give a price without guessing. The closest areas we cover are ${help.nearby.slice(0, 3).join(", ")}.`
+      : `There are no recent listings for ${area}, so we can't give a price without guessing. New listings are added every week, mostly from the busiest parts of Lagos. You can still ask what living there is like.`;
   }
 
   return (
