@@ -57,6 +57,17 @@ class UsageLimiter:
             global_day=_env_int("LIMIT_GLOBAL_PER_DAY", 3000),
         )
 
+    @classmethod
+    def voice_from_env(cls) -> "UsageLimiter":
+        """Voice notes use their own Groq key, so they get their own, tighter counts."""
+        return cls(
+            device_minute=_env_int("LIMIT_VOICE_DEVICE_PER_MINUTE", 4),
+            device_day=_env_int("LIMIT_VOICE_DEVICE_PER_DAY", 40),
+            ip_minute=_env_int("LIMIT_VOICE_IP_PER_MINUTE", 10),
+            ip_day=_env_int("LIMIT_VOICE_IP_PER_DAY", 200),
+            global_day=_env_int("LIMIT_VOICE_GLOBAL_PER_DAY", 1000),
+        )
+
     # -- time helpers -------------------------------------------------------------------------
     def _lagos_now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), UTC) + LAGOS
@@ -147,3 +158,4 @@ def device_id(header: str | None) -> str | None:
 
 
 limiter = UsageLimiter.from_env()
+voice_limiter = UsageLimiter.voice_from_env()
