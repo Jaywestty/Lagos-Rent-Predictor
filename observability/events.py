@@ -136,6 +136,23 @@ def groq_chat(client, purpose: str, **kwargs):
     return response
 
 
+def groq_transcribe(client, purpose: str, **kwargs):
+    """client.audio.transcriptions.create with latency and failure capture (no tokens for audio)."""
+    start = time.perf_counter()
+    try:
+        response = client.audio.transcriptions.create(**kwargs)
+    except Exception as exc:
+        emit("llm_calls", request_id=current_request_id.get(), provider="groq", purpose=purpose,
+             model=kwargs.get("model"), latency_ms=round((time.perf_counter() - start) * 1000, 2),
+             prompt_tokens=None, completion_tokens=None, success=False, error=str(exc)[:1000])
+        record_error("groq", exc)
+        raise
+    emit("llm_calls", request_id=current_request_id.get(), provider="groq", purpose=purpose,
+         model=kwargs.get("model"), latency_ms=round((time.perf_counter() - start) * 1000, 2),
+         prompt_tokens=None, completion_tokens=None, success=True, error=None)
+    return response
+
+
 def tavily_search(client, purpose: str, **kwargs):
     start = time.perf_counter()
     try:
