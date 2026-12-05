@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { ask, type AskResult, getAreas, getThread, newRequestKey, newThreadId, track } from "../../services/api";
+import { ask, type AskResult, getAreas, getThread, getVoiceStatus, newRequestKey, newThreadId, track } from "../../services/api";
+import { useVoiceInput, voiceSupported } from "../../hooks/useVoiceInput";
 import { useChrome } from "../../lib/useSiteStats";
 import { LoadingState } from "../states/States";
 import { AnswerView } from "./AnswerView";
@@ -30,7 +31,16 @@ function buildQuestion(area: string | null, beds: string | null, budget: number 
   return beds ? `${what} rent${where}` : `How much is rent${where}?`;
 }
 
-type Exchange = { key: string; question: string; state: "pending" | "done" | "error"; result?: AskResult; limited?: string };
+// voice: length in seconds when asked by voice; transcribing: the words are not back yet.
+type Exchange = { key: string; question: string; state: "pending" | "done" | "error"; result?: AskResult; limited?: string; voice?: number; transcribing?: boolean };
+
+const BAR_WEIGHTS = [0.45, 0.8, 0.82, 0.6, 0.35];
+
+function MicIcon({ size = 20 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
+}
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 function PlusIcon() {
   return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden><path d="M12 5v14M5 12h14" /></svg>;
@@ -56,6 +66,7 @@ export function Chat() {
   const areaChips = (areas.data?.map((a) => a.area) ?? FALLBACK_AREAS).slice(0, 8);
   const threads = useThreads();
 
+
   // Opening a saved chat (?c=<id>): load its questions and answers.
   const saved = useQuery({ queryKey: ["thread", urlThread], queryFn: () => getThread(urlThread!), enabled: Boolean(urlThread), retry: false });
   useEffect(() => {
@@ -70,12 +81,14 @@ export function Chat() {
   }, [urlThread, saved.data]);
 
   const pending = exchanges.some((e) => e.state === "pending");
+  // The "reading / checking" steps start when a question is asked; for a voice note, once its words are back.
+  const asking = exchanges.find((e) => e.state === "pending" && !e.transcribing)?.key;
   useEffect(() => {
-    if (!pending) return;
+    if (!asking) return;
     setStage(0);
     const timers = [setTimeout(() => setStage(1), 1200), setTimeout(() => setStage(2), 3000)];
     return () => timers.forEach(clearTimeout);
-  }, [pending]);
+  }, [asking]);
 
   useEffect(() => {
     if (exchanges.length) bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -109,6 +122,26 @@ export function Chat() {
     setQuestion("");
     void run(key, text, threadId);
   }, [pending, run, threadId]);
+
+  // Voice: hold the mic, let go, and the note goes straight into the chat as the question.
+  const canRecord = voiceSupported();
+  const voiceStatus = useQuery({ queryKey: ["voice"], queryFn: getVoiceStatus, staleTime: 10 * 60_000, retry: false, enabled: canRecord });
+  const showMic = canRecord && Boolean(voiceStatus.data?.enabled);
+  const sendVoice = useCallback((seconds: number, transcript: Promise<string>) => {
+    const key = newRequestKey();
+    const tid = threadId;
+    setExchanges((xs) => [...xs, { key, question: "", state: "pending", voice: seconds, transcribing: true }]);
+    transcript.then(
+      (text) => {
+        setExchanges((xs) => xs.map((x) => (x.key === key ? { ...x, question: text, transcribing: false } : x)));
+        void run(key, text, tid);
+      },
+      // Nothing heard, or voice unavailable: drop the placeholder; the composer says why.
+      () => setExchanges((xs) => xs.filter((x) => x.key !== key)),
+    );
+  }, [run, threadId]);
+  const voice = useVoiceInput({ maxSeconds: voiceStatus.data?.max_seconds ?? 60, disabled: pending, onSend: sendVoice });
+  const holding = voice.phase !== "idle";
 
   // ?q=<question> (from saved searches): ask it in a fresh chat.
   useEffect(() => {
@@ -146,19 +179,53 @@ export function Chat() {
   const title = exchanges[0]?.question || saved.data?.title || "New chat";
 
   const composer = (
-    <form className="flex items-center gap-2 rounded-2xl border p-1.5 shadow-[0_8px_24px_rgba(27,36,32,.06)]" style={{ background: "var(--surface)", borderColor: "var(--border)" }}
-      onSubmit={(e) => { e.preventDefault(); submit(question); }} aria-label="Ask about rent">
-      <input
-        aria-label="Your question"
-        value={question}
-        onChange={(e) => setQuestion(e.target.value)}
-        placeholder={inChat ? "Ask a follow-up" : PLACEHOLDERS[placeholderIdx % PLACEHOLDERS.length]}
-        onFocus={() => setPlaceholderIdx((i) => i + 1)}
-        className="h-12 min-w-0 flex-1 bg-transparent px-3 text-[16px] outline-none md:h-14"
-        style={{ color: "var(--text)" }}
-      />
-      <button type="submit" className="btn h-12 min-w-[76px] md:h-14 md:min-w-[110px]" disabled={pending}>{pending ? "…" : "Ask"}</button>
-    </form>
+    <div>
+      <form ref={voice.meterRef as RefObject<HTMLFormElement>} className="flex items-center gap-2 rounded-2xl border p-1.5 shadow-[0_8px_24px_rgba(27,36,32,.06)]" style={{ background: "var(--surface)", borderColor: holding && !voice.cancelArmed ? "var(--danger)" : "var(--border)", transition: "border-color 160ms ease" }}
+        onSubmit={(e) => { e.preventDefault(); submit(question); }} aria-label="Ask about rent">
+        {holding ? (
+          <div className="fade-in flex h-12 min-w-0 flex-1 items-center gap-3 px-3 md:h-14" aria-hidden>
+            {voice.phase === "starting" ? (
+              <span className="muted text-[14px]">Getting the mic ready…</span>
+            ) : (
+              <>
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: voice.cancelArmed ? "var(--secondary)" : "var(--danger)", animation: "pulse 1.2s ease-in-out infinite" }} />
+                <span className="shrink-0 text-[15px] font-semibold tabular-nums">{clock(voice.seconds)}</span>
+                <span className="flex h-6 shrink-0 items-center gap-[3px]" style={{ opacity: voice.cancelArmed ? 0.35 : 1 }}>
+                  {BAR_WEIGHTS.map((w, i) => <span key={i} className="voice-bar" style={{ "--w": w } as CSSProperties} />)}
+                </span>
+                <span className="ml-auto truncate text-[13px] font-medium" style={{ color: voice.cancelArmed ? "var(--danger)" : "var(--secondary)" }}>
+                  {voice.cancelArmed ? "Release to cancel" : "‹ Slide to cancel"}
+                </span>
+              </>
+            )}
+          </div>
+        ) : (
+          <input
+            aria-label="Your question"
+            value={question}
+            onChange={(e) => { setQuestion(e.target.value); if (voice.notice) voice.clearNotice(); }}
+            placeholder={inChat ? "Ask a follow-up" : PLACEHOLDERS[placeholderIdx % PLACEHOLDERS.length]}
+            onFocus={() => setPlaceholderIdx((i) => i + 1)}
+            className="h-12 min-w-0 flex-1 bg-transparent px-3 text-[16px] outline-none md:h-14"
+            style={{ color: "var(--text)" }}
+          />
+        )}
+        {showMic && (
+          <button type="button" className="voice-btn" data-active={voice.phase === "recording"} aria-label="Hold to talk" title="Hold to talk, let go to send"
+            aria-pressed={voice.phase === "recording"} disabled={pending && !holding} {...voice.buttonProps}>
+            <span className="voice-ring" aria-hidden />
+            <MicIcon />
+          </button>
+        )}
+        <button type="submit" className="btn h-12 min-w-[76px] md:h-14 md:min-w-[110px]" disabled={pending || holding}>{pending ? "…" : "Ask"}</button>
+      </form>
+      {voice.notice && (
+        <p className="fade-in mt-2 px-1 text-[13px]" style={{ color: voice.notice.tone === "error" ? "var(--danger)" : "var(--secondary)" }}>{voice.notice.text}</p>
+      )}
+      <span className="sr-only" aria-live="polite">
+        {voice.notice?.text || (voice.phase === "recording" ? "Recording. Let go to send, or press Escape to cancel." : "")}
+      </span>
+    </div>
   );
 
   const quickSearch = (
@@ -225,9 +292,12 @@ export function Chat() {
             {exchanges.map((x) => (
               <li key={x.key} className="space-y-4">
                 <div className="flex justify-end">
-                  <p className="fade-in max-w-[85%] rounded-2xl rounded-br-md px-4 py-2.5 text-[15px]" style={{ background: "var(--soft)" }}>{x.question}</p>
+                  <p className="fade-in flex max-w-[85%] items-center gap-2 rounded-2xl rounded-br-md px-4 py-2.5 text-[15px]" style={{ background: "var(--soft)" }}>
+                    {x.voice != null && <span className="shrink-0" style={{ color: "var(--secondary)" }} title="Asked by voice"><MicIcon size={16} /><span className="sr-only">Asked by voice:</span></span>}
+                    {x.transcribing ? <span className="muted">Voice note · {clock(x.voice ?? 0)}</span> : <span>{x.question}</span>}
+                  </p>
                 </div>
-                {x.state === "pending" && <LoadingState text={stages[stage]} />}
+                {x.state === "pending" && <LoadingState text={x.transcribing ? "Turning your voice note into text..." : stages[stage]} />}
                 {x.state === "error" && (
                   <section className="card p-5" role="alert">
                     <p className="text-[15px] font-semibold">{x.limited ? "Easy, one moment." : "That did not go through."}</p>
