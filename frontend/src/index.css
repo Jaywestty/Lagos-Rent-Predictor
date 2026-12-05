@@ -136,3 +136,14 @@ body { background: var(--bg); color: var(--text); font-family: Inter, system-ui,
 .m-enter { animation: mEnter 700ms cubic-bezier(.2,.8,.2,1.1) both; }
 @keyframes bubbleIn { from { opacity: 0; transform: translateY(6px) scale(.96) } to { opacity: 1; transform: none } }
 .bubble-in { animation: bubbleIn 420ms cubic-bezier(.2,.8,.2,1) both; }
+
+/* Hold-to-talk mic. --level (0 to 1) is the live input level, set on the composer while recording. */
+.voice-btn { position: relative; isolation: isolate; display: grid; place-items: center; flex-shrink: 0; width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; transition: transform 160ms ease, background 160ms ease, color 160ms ease, border-color 160ms ease; }
+@media (min-width: 768px) { .voice-btn { width: 56px; height: 56px; } }
+.voice-btn:hover { border-color: var(--primary); }
+.voice-btn:disabled { opacity: .5; }
+.voice-btn[data-active="true"] { background: var(--danger); border-color: var(--danger); color: #fff; transform: scale(1.12); }
+.voice-ring { position: absolute; inset: -6px; z-index: -1; border-radius: 16px; background: var(--danger); opacity: 0; pointer-events: none; transition: opacity 160ms ease, transform 90ms linear; }
+.voice-btn[data-active="true"] .voice-ring { opacity: .22; transform: scale(calc(1 + var(--level, 0) * .55)); }
+.voice-bar { display: block; width: 3px; height: 100%; border-radius: 3px; background: var(--danger); transform: scaleY(calc(.18 + var(--level, 0) * var(--w))); transition: transform 80ms linear; }
+@media (prefers-reduced-motion: reduce) { .voice-bar, .voice-ring, .voice-btn { transition: none; } }
