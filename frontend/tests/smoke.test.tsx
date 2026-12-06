@@ -15,6 +15,8 @@ vi.mock("../src/services/api", () => ({
   deleteThread: vi.fn(),
   deleteAllThreads: vi.fn(),
   newThreadId: () => "6f1c2d3e-0000-4000-8000-000000000001",
+  getVoiceStatus: vi.fn(async () => ({ enabled: false, max_seconds: 60 })),
+  transcribe: vi.fn(),
 }));
 
 function wrap() {

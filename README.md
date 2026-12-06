@@ -68,6 +68,8 @@ Monthly prices are converted to yearly, and listings whose price looks mistyped 
 | <img src=".github/readme/compare.png" alt="Compare page: Yaba ₦3.5M, Surulere ₦5.5M and Ajah ₦3.3M typical rent for a 2 bedroom, with price range bars and listing counts" width="300" /> | <img src=".github/readme/area-guide.png" alt="Yaba area guide: typical rent by size from listings, plus a 'Living in Yaba' section summarised from cited web sources" width="300" /> | <img src=".github/readme/move-in.png" alt="Move-in cost calculator: Yaba's typical rent plus agency, legal and caution fees and moving costs, totalling ₦3.1M" width="300" /> |
 | Up to three areas for the size you need. The cheapest is named, and each area shows its own data confidence. | Rent by size from listings, plus commute, flooding, power and safety, summarised from linked web sources. | Rent plus agency, legal and caution fees, upfront years and moving costs. Every figure is editable. |
 
+You can also ask by voice: hold the mic, speak in English or Pidgin, and let go. The voice note is sent straight away and answered like a typed question; slide away before letting go to cancel. Voice notes are turned into text by Groq Whisper, with a vocabulary prompt of Lagos areas and Pidgin phrases, and the audio is never stored.
+
 You also get chat history, saved searches and favourite listings, all without an account. The app installs to your phone or desktop as a PWA and keeps working offline for pages you've already opened.
 
 ## Meet Wale
@@ -98,6 +100,7 @@ Wale is the assistant's persona: a house-headed robot with a map pin on his roof
 flowchart TB
     subgraph Q ["Every question (React PWA, Vercel, FastAPI)"]
         direction LR
+        Voice["Held mic:<br/>Groq Whisper"] -.->|"transcript"| Guards
         Guards["Rules: length,<br/>injection, greetings"] --> Limits["Usage<br/>limits"] --> LLM["Groq: question<br/>to typed filters"]
         LLM --> SQL["SQL over<br/>listings"]
         LLM --> Advice["Tavily + Groq,<br/>prices stripped"]
@@ -123,6 +126,8 @@ What happens when someone asks **"How much be 2 bedroom for Yaba?"**:
 5. **Wale's voice.** Pidgin users get a Pidgin line above the figures, and advice is generated in Pidgin.
 6. **Record.** The exchange is saved to the device's chat history, and the request is traced: stage timings, AI latency and tokens, errors.
 
+**Asked by voice?** Holding the mic records a short voice note (Opus, about 90 KB for 30 seconds). Letting go sends it to `/api/transcribe`, which turns it into text with Groq Whisper, and the chat shows the voice note as the question while that happens. The text then goes through exactly the same six steps as a typed question.
+
 ## Engineering decisions
 
 **The model reads; the database counts.** An LLM asked "what does rent cost in Yaba?" will confidently invent a number. Here the model's only job is to produce filters that are checked against a schema. Every price shown is calculated from listings, and figures inside web search results are removed before they reach the user. Wrong understanding is possible. An invented price is not.
@@ -139,6 +144,8 @@ What happens when someone asks **"How much be 2 bedroom for Yaba?"**:
 
 Limits reset at midnight Lagos time and can be changed with environment variables. The first time a limit is hit, an alert appears on the admin Observability page, with addresses hashed.
 
+**Voice is just another way to type.** A voice note becomes text, and that text takes the normal path, so the guards, usage limits, SQL and Pidgin replies all apply unchanged. Speech recognition runs on Groq, not on the API server, so it fits comfortably in Render's free 512 MB instance: the server only checks and forwards a file of at most 1 MB, and the audio is never stored. Whisper gets a vocabulary prompt built from the covered areas plus housing and Pidgin words, so "Yaba" doesn't come back as "Yabba". Text Whisper invents from silence ("Thank you for watching") is dropped. Voice uses its own Groq key, ideally from a separate Groq account (Groq's limits are per account), and its own usage limits (4 a minute and 40 a day per device, 1,000 a day for the app), so voice traffic can't use up the chat allowance. The browser's built-in speech recognition was ruled out: it doesn't work in Firefox or Opera, is unreliable on iPhones, and can't be taught Lagos place names.
+
 **Scraping runs on a home machine, not in the cloud.** Some listing sites refuse requests from cloud servers, so the weekly scrape runs from Windows Task Scheduler and writes to the same Supabase database the live site reads. Runs save each page as they go, resume after a stop, and are marked *interrupted* when their heartbeat goes quiet.
 
 **One web address, no CORS.** Vercel forwards `/api/*` to the Render backend, so the browser only ever talks to one origin. The admin session cookie just works, and there's no cross-origin setup to get wrong.
@@ -151,7 +158,7 @@ Limits reset at midnight Lagos time and can be changed with environment variable
 
 | Layer | Tools |
 | --- | --- |
-| AI | Groq (`openai/gpt-oss-120b`) for question understanding, advice and guide writing; Tavily web search |
+| AI | Groq (`openai/gpt-oss-120b`) for question understanding, advice and guide writing; Groq Whisper (`whisper-large-v3-turbo`) for voice input; Tavily web search |
 | Backend | Python 3.12, FastAPI, SQLAlchemy, Pydantic, Typer CLI |
 | Data | PostgreSQL on Supabase (row-level security on), pandas, RapidFuzz for "did you mean" |
 | Scraping | requests, BeautifulSoup, JSON-LD parsing |
@@ -186,6 +193,9 @@ npm run dev --prefix frontend                     # web app on http://localhost:
 | `GROQ_API_KEY` | Yes | Question understanding, advice and area guides |
 | `TAVILY_API_KEY` | Yes | Web search for advice and area guides |
 | `GROQ_MODEL` | No | Defaults to `openai/gpt-oss-120b` |
+| `GROQ_STT_API_KEY` | No | Turns on voice input. Use a key from a separate Groq account, because Groq's limits are per account, not per key. Without it the mic is hidden. |
+| `GROQ_STT_MODEL` | No | Speech-to-text model, default `whisper-large-v3-turbo` |
+| `LIMIT_VOICE_DEVICE_PER_MINUTE`, `LIMIT_VOICE_DEVICE_PER_DAY`, `LIMIT_VOICE_IP_PER_MINUTE`, `LIMIT_VOICE_IP_PER_DAY`, `LIMIT_VOICE_GLOBAL_PER_DAY` | No | Voice notes, counted apart from questions (default 4 and 40 per device, 10 and 200 per network address, 1,000 a day for the app) |
 | `LIMIT_DEVICE_PER_MINUTE`, `LIMIT_DEVICE_PER_DAY` | No | Questions per device (default 8 a minute, 100 a day) |
 | `LIMIT_IP_PER_MINUTE`, `LIMIT_IP_PER_DAY` | No | Questions per network address (default 20 a minute, 400 a day) |
 | `LIMIT_GLOBAL_PER_DAY` | No | Questions the whole app answers per day (default 3,000) |
@@ -248,9 +258,9 @@ Pushes to `main` redeploy both hosts, and the service worker picks up the new ve
 ## Testing and quality
 
 ```bash
-uv run pytest                       # 228 backend tests; they never touch the real database
+uv run pytest                       # 258 backend tests; they never touch the real database
 uv run ruff check
-npm test --prefix frontend          # 22 frontend tests
+npm test --prefix frontend          # 30 frontend tests
 npm run lint --prefix frontend
 npm run build --prefix frontend     # fails if the bundle size budget is exceeded
 ```
@@ -262,6 +272,7 @@ The tests cover:
 - Wale's greeting, name and Pidgin detection, including spelling variants
 - chat history, and the scraper's recency filter and progress tracking
 - the admin API's authentication
+- voice input: upload checks, transcript cleaning, separate voice limits, and hold-to-talk (send on release, slide to cancel, quick taps, nothing heard, keyboard use)
 
 ## Reference
 
@@ -281,6 +292,7 @@ scraping/       Scrapers, location normaliser and the scrape-and-load runner
 scripts/        Windows scheduled-task scripts and the app icon generator
 sql/            Base schema and numbered migrations
 frontend/       React web app and admin console
+voice/          Voice notes to text with Groq Whisper (vocabulary prompt, made-up text filter)
 tests/          Backend tests
 ```
 
@@ -291,6 +303,7 @@ tests/          Backend tests
 
 | Method | Path | Description |
 | --- | --- | --- |
+| `GET` `POST` | `/api/transcribe` | Whether voice input is on; turn a voice note (multipart field `audio`, up to 1 MB) into text. The audio is not stored. |
 | `POST` | `/api/chat` | Ask a question (`session_id` is the chat thread). Returns a typed answer and the matching listings; `429` with `Retry-After` when over a limit. |
 | `GET` | `/api/areas`, `/api/areas/{area}` | Areas with typical rent; one area's rent by size and its trend |
 | `GET` | `/api/areas/{area}/guide`, `/trends`, `/listings` | Area guide with sources, weekly trend, newest listings |
@@ -319,6 +332,7 @@ Per-device endpoints need an `X-Client-Id` header (a random UUID kept by the bro
 - **Coverage follows the listings.** About 1,160 listings were stored at the time of writing (November 2026), concentrated in the busiest areas. Quieter areas show *limited data* or *not covered yet*, by design.
 - **Trends need time.** Week-by-week trend lines appear once an area has two or more weekly snapshots.
 - **Scrapers depend on page structure.** When a listing site changes its layout, its scraper needs updating. Blocked sites are skipped and reported rather than failing the run.
+- **Voice accuracy isn't measured yet.** Whisper handles Nigerian English well, but heavy Pidgin and rarer area names still need a recorded test set to score and tune the vocabulary prompt against.
 - **Usage limits live in memory.** That's right for a single API instance. Running several instances would need a shared store such as Redis.
 - **Next:** data partnerships with listing sites instead of scraping, more sources, alerts on saved searches, and fuller Pidgin coverage of the rent cards.
 

@@ -11,19 +11,21 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import BaseModel
+from starlette.datastructures import UploadFile
 
 from advice.advice_engine import answer_advice_query
 from config import REQUEST_TIMEOUT_SECONDS
 from conversation import followup, intents, persona, replies
 from conversation.session import load_session_entities, save_session_entities
-from entrypoints.rate_limit import Limited, device_id, limiter, masked
-from observability.events import install_http_middleware, record_error
+from entrypoints.rate_limit import Limited, device_id, limiter, masked, voice_limiter
+from observability.events import install_http_middleware, record_error, record_feature
 from observability.tracer import start_trace, trace_stage
 from query import places, property_types
 from query.answer import ChatAnswer, Clarification, compute_contract
 from query.entities import EntityExtractionError, QueryType, extract_entities
 from query.query_engine import fetch_rent_stats, run_affordability, run_comparison, run_lookup
 from query.response import build_affordability_response, build_comparison_response, build_lookup_response
+from voice import transcription as voice
 
 logger.add("logs/app.log", rotation="10 MB", retention="14 days", level="INFO")
 
@@ -384,11 +386,13 @@ def _error_payload(message: str, request_id: str, latency_ms: float, status: str
     return {"message": message, "answer": ans.model_dump(mode="json")}
 
 
-def _enforce_usage_limits(http_request: Request) -> None:
+def _enforce_usage_limits(http_request: Request, usage=None, what: str = "AI questions",
+                          message: str | None = None) -> None:
+    usage = usage or limiter
     device = device_id(http_request.headers.get("x-client-id"))
     ip = http_request.client.host if http_request.client else None
     try:
-        limiter.check(device, ip)
+        usage.check(device, ip)
     except Limited as exc:
         if exc.scope.startswith("global"):
             who = "everyone"
@@ -397,10 +401,11 @@ def _enforce_usage_limits(http_request: Request) -> None:
         logger.warning("Usage limit {} hit by {}", exc.scope, who)
         if limiter.should_alert(exc.scope, who):
             # Shows on the admin Observability page next to real errors.
-            used = limiter.usage()["questions_today"]
-            record_error("rate_limit", f"{exc.scope} limit reached by {who} ({used} AI questions today)",
+            used = usage.usage()["questions_today"]
+            record_error("rate_limit", f"{exc.scope} limit reached by {who} ({used} {what} today)",
                          route=http_request.url.path)
-        raise HTTPException(status_code=429, detail=exc.message, headers={"Retry-After": str(exc.retry_after)}) from None
+        raise HTTPException(status_code=429, detail=message or exc.message,
+                            headers={"Retry-After": str(exc.retry_after)}) from None
 
 
 @app.post("/query")
@@ -619,6 +624,57 @@ async def api_chat_stream(request: QueryRequest, http_request: Request):
         yield f"event: final\ndata: {json.dumps({'type': 'final', 'request_id': rid, 'result': result})}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+VOICE_LIMITED = "You've sent a lot of voice notes. You can still type your question."
+VOICE_BUSY = "Voice is busy right now. Please type your question."
+
+
+@app.get("/api/transcribe")
+def transcribe_status():
+    """Whether the app should show the mic, and how long a voice note may be."""
+    return {"enabled": voice.is_enabled(), "max_seconds": voice.MAX_SECONDS}
+
+
+@app.post("/api/transcribe")
+async def transcribe_voice(http_request: Request):
+    """Turn a voice note into text for the composer. The audio is never stored."""
+    if not voice.is_enabled():
+        raise HTTPException(status_code=503, detail="Voice input isn't available. Please type your question.")
+    # Refuse big uploads before reading the body.
+    declared = http_request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > voice.MAX_AUDIO_BYTES + 16_384:
+        raise HTTPException(status_code=413, detail="That voice note is too long. Keep it under a minute.")
+    try:
+        form = await http_request.form(max_files=1, max_fields=2)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Send the voice note as a file named audio.") from None
+    upload = form.get("audio")
+    if not isinstance(upload, UploadFile):
+        raise HTTPException(status_code=400, detail="Send the voice note as a file named audio.")
+    extension = voice.audio_extension(upload.content_type)
+    if not extension:
+        raise HTTPException(status_code=415, detail="That audio format isn't supported.")
+    audio = await upload.read(voice.MAX_AUDIO_BYTES + 1)
+    await form.close()
+    if len(audio) > voice.MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="That voice note is too long. Keep it under a minute.")
+    if len(audio) < voice.MIN_AUDIO_BYTES:
+        return {"text": "", "duration_s": None}
+
+    _enforce_usage_limits(http_request, voice_limiter, "voice notes", VOICE_LIMITED)
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()  # keep the request id for observability inside the worker thread
+    try:
+        result = await asyncio.wait_for(
+            loop.run_in_executor(None, lambda: ctx.run(voice.transcribe, audio, extension)),
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+    except (voice.VoiceUnavailable, TimeoutError):
+        raise HTTPException(status_code=503, detail=VOICE_BUSY) from None
+    record_feature("voice_note", device_id(http_request.headers.get("x-client-id")),
+                   duration_s=result["duration_s"], heard=bool(result["text"]))
+    return result
 
 
 @app.api_route("/", methods=["GET", "HEAD"])

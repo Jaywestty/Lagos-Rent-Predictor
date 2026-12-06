@@ -89,6 +89,31 @@ export function track(feature: string, detail: Record<string, string | number | 
   call("/api/events", { method: "POST", body: JSON.stringify({ feature, detail }) }).catch(() => undefined);
 }
 
+// Voice input: the server turns a voice note into text for the composer. Audio is not stored.
+export type VoiceStatus = { enabled: boolean; max_seconds: number };
+export type Transcript = { text: string; duration_s: number | null };
+
+export const getVoiceStatus = () => call<VoiceStatus>("/api/transcribe");
+
+export async function transcribe(audio: Blob): Promise<Transcript> {
+  const ext = audio.type.includes("mp4") ? "mp4" : audio.type.includes("ogg") ? "ogg" : "webm";
+  const form = new FormData();
+  form.append("audio", audio, `voice.${ext}`);
+  // No Content-Type header: the browser sets the multipart boundary itself.
+  const res = await fetch(`${BASE}/api/transcribe`, { method: "POST", body: form, headers: { "X-Client-Id": clientId() } });
+  if (!res.ok) {
+    let detail = "Voice isn't working right now. Please type your question.";
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") detail = body.detail;
+    } catch {
+      /* keep default */
+    }
+    throw Object.assign(new Error(detail), { status: res.status });
+  }
+  return res.json() as Promise<Transcript>;
+}
+
 // Chat history (per device)
 export const getThreads = () => call<{ items: import("../types/api").ChatThreadSummary[] }>("/api/me/threads").then((r) => r.items);
 export const getThread = (id: string) => call<import("../types/api").ChatThread>(`/api/me/threads/${encodeURIComponent(id)}`);
