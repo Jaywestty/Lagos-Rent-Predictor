@@ -244,13 +244,13 @@ It covers:
 | Web app (PWA) | Vercel | `frontend/vercel.json` |
 | API | Render | `render.yaml` (Blueprint) |
 | Database | Supabase | `DATABASE_URL` |
-| Keep-awake ping | GitHub Actions | `.github/workflows/keep-awake.yml` |
+| Keep-awake ping | UptimeRobot + GitHub Actions | UptimeRobot dashboard, `.github/workflows/keep-awake.yml` |
 | Weekly scrape | A Windows machine | `scripts/register-weekly-task.ps1` |
 
 1. **Database.** With `DATABASE_URL` pointing at Supabase, run `uv run python -m entrypoints.cli migrate` once.
 2. **API on Render.** **New → Blueprint** → pick this repository. Render reads `render.yaml` and creates `adugbo-ai-api` (Python 3.12, `uv sync --frozen --no-dev`, health check `/health`). Add `DATABASE_URL`, `GROQ_API_KEY` and `TAVILY_API_KEY`.
 3. **Web app on Vercel.** **Add New → Project** → this repository → **Root Directory** `frontend`. No environment variables are needed: `vercel.json` forwards `/api/*` and `/health` to `https://adugbo-ai-api.onrender.com`. If Render gives the service a different address, change it there.
-4. **Keep it awake.** Render's free plan sleeps after 15 idle minutes. `keep-awake.yml` pings `/health` every 10 minutes, which costs nothing because that route touches neither the database nor the AI. GitHub pauses scheduled workflows after 60 days without commits, so re-enable it from the Actions tab if that happens.
+4. **Keep it awake.** Render's free plan sleeps after 15 idle minutes, so `/health` is pinged every 5 minutes by two independent watchers: an UptimeRobot keyword monitor on `https://adugbo-ai-api.onrender.com/health` (expects `"status":"ok"`, set up with a 5-minute interval), and `keep-awake.yml` as a fallback. Neither costs anything because that route touches neither the database nor the AI, and the second watcher matters because GitHub adds minutes of delay to scheduled runs and switches schedules off after 60 days without commits. If UptimeRobot's monitor is deleted, re-create it before relying on the workflow alone.
 5. **Keep data fresh.** Leave the weekly task on. It writes to the same database, so the live site updates every Monday.
 
 Pushes to `main` redeploy both hosts, and the service worker picks up the new version on the next visit.
