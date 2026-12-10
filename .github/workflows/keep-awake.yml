@@ -1,12 +1,17 @@
-# Pings the Render free API so it doesn't fall asleep after 15 idle minutes.
+# Backup keep-awake for the Render free API, which sleeps after 15 idle minutes.
+# UptimeRobot pings /health every 5 minutes from outside GitHub and is the primary
+# guard; this workflow is the fallback in case that monitor ever stops firing.
+# GitHub adds several minutes of delay to scheduled runs, so */5 is the closest it
+# gets to the 15-minute window; at */10 a delayed run lets the API sleep before the
+# next ping arrives.
 # /health answers without touching the database or the AI, so each ping costs nothing.
-# GitHub may start scheduled runs a few minutes late, and turns schedules off after
-# 60 days without commits: re-enable it from the Actions tab if that happens.
+# GitHub turns schedules off after 60 days without commits: re-enable it from the
+# Actions tab if that happens.
 name: Keep API awake
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -24,8 +29,10 @@ jobs:
         env:
           API_URL: ${{ vars.API_URL || 'https://adugbo-ai-api.onrender.com' }}
         run: |
-          # A sleeping server can take about a minute to wake, so allow retries.
-          curl --fail --silent --show-error --max-time 90 \
-               --retry 3 --retry-delay 10 --retry-all-errors \
+          # A sleeping server can take about a minute to wake, so allow retries,
+          # but stay well inside the 5-minute cadence: a wake that outlives it
+          # would be cancelled by the run that follows.
+          curl --fail --silent --show-error --max-time 60 \
+               --retry 2 --retry-delay 5 --retry-all-errors \
                "$API_URL/health"
           echo
