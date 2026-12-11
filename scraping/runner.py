@@ -16,6 +16,8 @@ delivered, the run is "partial". If nothing was collected because of blocks,
 the run is "failed" and run_scrape raises, so a scheduled job shows as failed.
 """
 
+import json
+import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,6 +44,28 @@ STALE_RUN_HOURS = 7
 DEAD_AFTER_MINUTES = 5
 
 _INTERRUPTED_NOTE = "Stopped before finishing. Pages saved before the stop are kept."
+
+
+def mirror_progress(state: dict) -> None:
+    """Copy one progress record to a local file when SCRAPE_PROGRESS_FILE is set.
+
+    The scheduled task runs the scrape in a hidden process and opens an ordinary
+    terminal next to it (scripts/scrape-progress.ps1). That window reads this file
+    instead of polling the database, so it stays responsive and costs no queries.
+    A broken write must never disturb the scrape.
+    """
+    target = os.getenv("SCRAPE_PROGRESS_FILE")
+    if not target:
+        return
+    try:
+        path = Path(target)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.warning("progress file write failed: {}", exc)
+
 
 
 class ScrapeBlocked(RuntimeError):
@@ -94,10 +118,12 @@ class ProgressTracker:
         self._last_write = now
         self.state["saved"] = dict(self.saved)
         self.state["heartbeat_at"] = datetime.now(UTC).isoformat()
+        snapshot = dict(self.state)
         try:
-            self.writer(dict(self.state))
+            self.writer(snapshot)
         except Exception as exc:  # progress display must never stop a scrape
             logger.warning("progress update failed: {}", exc)
+        mirror_progress(snapshot)
 
 
 def run_status(stats: dict) -> str:
