@@ -230,6 +230,8 @@ Each run also opens a terminal window with a live progress bar — step, page, l
 powershell -ExecutionPolicy Bypass -File scripts\scrape-progress.ps1
 ```
 
+**The task runs this working copy, not GitHub.** It executes `scripts\weekly-scrape.ps1` from whatever branch is checked out in this folder, so keep a branch with the current scheduler scripts checked out, or merge them to `main` and stay there. Switching to a branch without them silently reverts the schedule to one fixed start time and drops the once-a-day guard.
+
 ### Admin console
 
 The admin console lives at `/admin`. It is not linked from the public site, and accounts can only be created from the command line:
