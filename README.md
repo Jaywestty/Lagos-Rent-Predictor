@@ -105,7 +105,7 @@ flowchart TB
         LLM --> SQL["SQL over<br/>listings"]
         LLM --> Advice["Tavily + Groq,<br/>prices stripped"]
     end
-    subgraph W ["Every Monday (Windows scheduled task)"]
+    subgraph W ["Every Friday (Windows scheduled task)"]
         direction LR
         Scraper["Scrape listings<br/>from the last 7 days"] --> Final["De-duplicate, quality<br/>report, price snapshots"]
     end
@@ -217,12 +217,18 @@ uv run python -m entrypoints.cli load-run                                       
 To schedule the weekly scrape on Windows:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\register-weekly-task.ps1 -StartDate 2026-11-30
+powershell -ExecutionPolicy Bypass -File scripts\register-weekly-task.ps1
 Start-ScheduledTask -TaskName "Lagos Rent weekly scrape"      # run now
 Unregister-ScheduledTask -TaskName "Lagos Rent weekly scrape" # remove
 ```
 
-The task runs every Monday at 00:00, catches up if the machine was off, and logs to `logs\weekly-scrape-*.log`. A stopped run keeps its finished pages, and the next run continues from there (`--resume-hours`, default 72).
+The task fires on Friday inside seven one-hour windows — 08:00, 09:00, 10:00, 20:00, 21:00, 22:00 and 23:00 — each with a random delay of up to 50 minutes, so it starts at an unpredictable minute inside a window rather than at a fixed clock time. The first window where the laptop is on and awake wins: `weekly-scrape.ps1` records the day's success and the later windows skip themselves, while a failed attempt is retried in the next window, up to three attempts per Friday. `-WakeToRun` wakes the machine from sleep for a window, `-StartWhenAvailable` catches up after a missed day, and every run shows a Windows notification when it starts and when it finishes. Logs go to `logs\weekly-scrape-*.log`. A stopped run keeps its finished pages, and the next run continues from there (`--resume-hours`, default 72).
+
+Each run also opens a terminal window with a live progress bar — step, page, listings per page, and the run's totals, the same numbers as the admin progress panel. That window is only a viewer: it reads `logs\scrape-progress.json`, which the scrape writes as it goes, and closing it never stops the scrape. Open it yourself at any time with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\scrape-progress.ps1
+```
 
 ### Admin console
 
@@ -251,7 +257,7 @@ It covers:
 2. **API on Render.** **New → Blueprint** → pick this repository. Render reads `render.yaml` and creates `adugbo-ai-api` (Python 3.12, `uv sync --frozen --no-dev`, health check `/health`). Add `DATABASE_URL`, `GROQ_API_KEY` and `TAVILY_API_KEY`.
 3. **Web app on Vercel.** **Add New → Project** → this repository → **Root Directory** `frontend`. No environment variables are needed: `vercel.json` forwards `/api/*` and `/health` to `https://adugbo-ai-api.onrender.com`. If Render gives the service a different address, change it there.
 4. **Keep it awake.** Render's free plan sleeps after 15 idle minutes. `keep-awake.yml` pings `/health` every 10 minutes, which costs nothing because that route touches neither the database nor the AI. GitHub pauses scheduled workflows after 60 days without commits, so re-enable it from the Actions tab if that happens.
-5. **Keep data fresh.** Leave the weekly task on. It writes to the same database, so the live site updates every Monday.
+5. **Keep data fresh.** Leave the weekly task on. It writes to the same database, so the live site updates every Friday.
 
 Pushes to `main` redeploy both hosts, and the service worker picks up the new version on the next visit.
 
